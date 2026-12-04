@@ -1,109 +1,58 @@
-name: CI
+name: Colorhythm wasm-vips candidate
 on:
-  push:
-    branches: [ '**' ]
-    tags: [ 'v*.*.*' ]
-  pull_request:
-  workflow_dispatch:
-    inputs:
-      force-rebuild:
-        type: boolean
-        required: false
-        description: Force rebuild
-permissions: {}
+    pull_request:
+    workflow_dispatch:
+permissions:
+    contents: read
+defaults:
+    run:
+        shell: bash
 jobs:
-  build:
-    runs-on: ubuntu-26.04
-    outputs:
-      cache-key: ${{ steps.gen-cache-key.outputs.key }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - id: gen-cache-key
-        env:
-          FORCE_REBUILD: ${{ inputs.force-rebuild }}
-        run: |
-          if [ "$FORCE_REBUILD" = true ]; then
-            key="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          else
-            key=${{ hashFiles('lib/**', 'src/**', 'build.sh', 'Dockerfile') }}
-          fi
-          echo "key=$key" >> $GITHUB_OUTPUT
-      - uses: actions/cache@v6
-        id: cache
-        with:
-          path: |
-            lib
-            versions.json
-          key: ${{ steps.gen-cache-key.outputs.key }}
-      - name: Build
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          docker build -t wasm-vips .
-          docker run --rm -v $GITHUB_WORKSPACE:/src wasm-vips
-  CI:
-    needs: build
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-26.04
-            nodejs_version: 22
-          - os: macos-15
-            nodejs_version: 22
-          - os: windows-2022
-            nodejs_version: 22
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: ${{ matrix.nodejs_version }}
-          package-manager-cache: false
-      - uses: actions/cache/restore@v6
-        with:
-          path: |
-            lib
-            versions.json
-          key: ${{ needs.build.outputs.cache-key }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
-      - name: Install dependencies
-        run: npm install
-      - name: Install test dependencies
-        run: npm --prefix test/unit install
-      - name: Test
-        run: npm test
-  release:
-    if: github.ref_type == 'tag'
-    needs:
-      - build
-      - CI
-    permissions:
-      contents: write # for gh release create
-      id-token: write # for npm publish
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - uses: actions/cache/restore@v6
-        with:
-          path: |
-            lib
-            versions.json
-          key: ${{ needs.build.outputs.cache-key }}
-          fail-on-cache-miss: true
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          npm publish
-          gh release create $GITHUB_REF_NAME
+    candidate:
+        runs-on: ubuntu-26.04
+        timeout-minutes: 90
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+                  ref: ${{ github.event.pull_request.head.sha || github.sha }}
+            - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+              with:
+                  node-version: 24.8.0
+                  package-manager-cache: false
+            - name: Build Node and browser runtimes
+              run: |
+                  mkdir -p candidate-evidence
+                  git rev-parse HEAD > candidate-evidence/source-commit.txt
+                  docker build --progress=plain -t colorhythm-vips . 2>&1 | tee candidate-evidence/docker-build.log
+                  docker image inspect colorhythm-vips > candidate-evidence/toolchain-image.json
+                  docker run --rm -v "$GITHUB_WORKSPACE:/src" colorhythm-vips ./build.sh 2>&1 | tee candidate-evidence/candidate-build.log
+            - name: Package and verify generated payloads
+              run: |
+                  node tools/record-candidate.mjs
+                  npm run test:release
+                  npm run test:dynamic-code
+                  env -u GITHUB_REF_NAME npm run release:prepare
+                  archive=release/colorhythm-vips-wasm-0.0.20-colorhythm.1.tgz
+                  npm run release:verify -- --package-tarball "$archive"
+                  sha256sum "$archive" > candidate-evidence/archive-sha256.txt
+                  mkdir candidate-test-package
+                  tar -xzf "$archive" -C candidate-test-package
+                  node tools/smoke-release.mjs --package-tarball "$archive" --expected-node-version 24.8.0
+                  node --disallow-code-generation-from-strings tools/check-grown-heap.mjs candidate-test-package/package | tee candidate-evidence/heap.json
+            - name: Run upstream image operation tests
+              run: |
+                  npm --prefix test/unit install --ignore-scripts
+                  npm run test:node 2>&1 | tee candidate-evidence/upstream-node-tests.log
+            - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+              if: always()
+              with:
+                  name: colorhythm-vips-wasm-0.0.20-colorhythm.1
+                  path: |
+                      candidate-evidence
+                      integrity.json
+                      release
+                      versions.json
+                  if-no-files-found: error
+                  retention-days: 90
