@@ -1,0 +1,34 @@
+--- a/src/lib/libembind.js
++++ b/src/lib/libembind.js
+@@ -673,7 +673,7 @@
+   _embind_register_arithmetic_vector__deps: ['malloc', 'free'],
+   _embind_register_arithmetic_vector: (typeID, name, elementSize, isfloat, signed) => {
+     name = AsciiToString(name);
+-    var HEAP = isfloat ?
++    var getHeap = () => isfloat ?
+       getFloatHeap(name, elementSize) :
+       getIntegerHeap(name, elementSize, signed);
+     var shift = Math.log2(elementSize);
+@@ -683,8 +683,8 @@
+       fromWireType: (value) => {
+         var length = {{{ makeGetValue('value', 0, '*') }}};
+ 
+-        var ptr = (value + Math.max({{{ POINTER_SIZE }}}, elementSize)) >> shift;
+-        var a = Array.from(HEAP.subarray(ptr, ptr + length));
++        var ptr = (value + Math.max({{{ POINTER_SIZE }}}, elementSize)) >>> shift;
++        var a = Array.from(getHeap().subarray(ptr, ptr + length));
+ 
+         _free(value);
+ 
+@@ -707,9 +707,9 @@
+ 
+         var offset = Math.max({{{ POINTER_SIZE }}}, elementSize);
+         var base = _malloc(offset + length * elementSize);
+-        var ptr = (base + offset) >> shift;
++        var ptr = (base + offset) >>> shift;
+         {{{ makeSetValue('base', 0, 'length', SIZE_TYPE) }}};
+-        HEAP.set(value, ptr);
++        getHeap().set(value, ptr);
+ 
+         if (destructors !== null) {
+           destructors.push(_free, base);

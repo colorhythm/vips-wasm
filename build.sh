@@ -231,6 +231,8 @@ node --version
   mkdir $DEPS/ffi
   curl -Ls https://github.com/libffi/libffi/releases/download/v$VERSION_FFI/libffi-$VERSION_FFI.tar.gz | tar xzC $DEPS/ffi --strip-components=1
   cd $DEPS/ffi
+  # libffi 3.8.2 includes the previous Colorhythm wasm32 unsigned heap-index fix.
+  echo 'f7162ea0c5a2ecf4769be6c61bcad9e61cb38894817aba69ebdbe35d0961d3e7  src/wasm/ffi.c' | sha256sum --check --quiet
   # Compile without -fexceptions
   sed -i 's/ -fexceptions//g' configure
   emconfigure ./configure --host=$CHOST --prefix=$TARGET --enable-static --disable-shared --disable-dependency-tracking \
@@ -495,7 +497,7 @@ node --version
   meson install -C _build --tag runtime,devel
   # Emscripten requires linking to side modules to find the necessary symbols to export
   module_dir=$(printf '%s\n' $TARGET/lib/vips-modules-* | sort -n | tail -1)
-  [ -d "$module_dir" ] && modules=$(find $module_dir/ -type f -printf " %p") || true
+  [ -d "$module_dir" ] && modules=$(find "$module_dir/" -type f -printf " %p\n" | LC_ALL=C sort | tr -d '\n') || true
   sed -i "/^Libs:/ s/$/${modules//\//\\/}/" $TARGET/lib/pkgconfig/vips.pc
 )
 

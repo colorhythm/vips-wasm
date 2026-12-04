@@ -20,9 +20,11 @@ RUN \
     && \
   pipx install meson
 
-# Emscripten patches
+# Upstream wasm-vips bindings, followed by Colorhythm's growable wasm32 vector fix.
+COPY build/emscripten-7.0.1-upstream.patch build/emscripten-7.0.1-vector-heap.patch /tmp/
 RUN \
-  curl -Ls https://github.com/emscripten-core/emscripten/compare/7.0.1...kleisauke:wasm-vips-7.0.1.patch | patch -p1 -d $EMSDK/upstream/emscripten && \
+  patch --fuzz=0 -p1 -d $EMSDK/upstream/emscripten < /tmp/emscripten-7.0.1-upstream.patch && \
+  patch --fuzz=0 -p1 -d $EMSDK/upstream/emscripten < /tmp/emscripten-7.0.1-vector-heap.patch && \
   emcc --clear-cache && embuilder build sysroot --force
 
 # Rust

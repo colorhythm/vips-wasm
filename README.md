@@ -1,4 +1,10 @@
-# wasm-vips
+# @colorhythm/vips-wasm
+
+This build of [wasm-vips 0.0.20](https://github.com/kleisauke/wasm-vips/releases/tag/v0.0.20)
+starts with a 256 MiB heap and supports growth up to 4 GiB. The browser
+spill threshold is 2 GiB. The build retains upstream's no-eval JavaScript,
+mimalloc allocator, and separately loadable HEIF, JPEG XL, and SVG codecs.
+The package's `integrity.json` records the source commits and payload hashes.
 
 [libvips](https://www.libvips.org/) for the browser and Node.js, compiled
 to WebAssembly with Emscripten.
@@ -40,11 +46,11 @@ at least version 615.1.17 is required. This corresponds to Safari 16.4.
 wasm-vips can be installed with your favorite package manager.
 
 ```shell
-npm install wasm-vips
+npm install @colorhythm/vips-wasm
 ```
 
 ```shell
-yarn add wasm-vips
+yarn add @colorhythm/vips-wasm
 ```
 
 ## Usage
@@ -92,10 +98,10 @@ can be imported as both CommonJS and ES6 module:
 
 ```js
 // ES6 module
-import Vips from 'wasm-vips';
+import Vips from '@colorhythm/vips-wasm';
 
 // CommonJS module
-const Vips = require('wasm-vips');
+const Vips = require('@colorhythm/vips-wasm');
 ```
 
 Then, wasm-vips can be initialized like this:
@@ -115,7 +121,7 @@ Vips().then((vips) => {
 On Deno, wasm-vips can be imported by using the `npm:` specifier:
 
 ```js
-import Vips from 'npm:wasm-vips';
+import Vips from 'npm:@colorhythm/vips-wasm';
 
 const vips = await Vips();
 ```

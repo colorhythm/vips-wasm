@@ -1,0 +1,383 @@
+From c4a34881bb90e9543adb24eded5c474888719749 Mon Sep 17 00:00:00 2001
+From: Kleis Auke Wolthuizen <github@kleisauke.nl>
+Date: Fri, 10 Apr 2020 14:00:00 +0200
+Subject: [PATCH 1/3] Add `setAutoDeleteLater` function that calls
+ `deleteLater()` on construction
+
+---
+ src/lib/libembind.js | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/src/lib/libembind.js b/src/lib/libembind.js
+index 0a837b1b414b7..507b5aee83e34 100644
+--- a/src/lib/libembind.js
++++ b/src/lib/libembind.js
+@@ -1367,13 +1367,22 @@ var LibraryEmbind = {
+     }
+   },
+ 
++  $autoDeleteLater: false,
++
++  $setAutoDeleteLater: (enable) => {
++    autoDeleteLater = enable;
++  },
++
+   $finalizationRegistry: false,
+ 
+   $detachFinalizer__deps: ['$finalizationRegistry'],
+   $detachFinalizer: (handle) => {},
+ 
+   $attachFinalizer: (handle) => {
+-    if (!globalThis.FinalizationRegistry) {
++    if (autoDeleteLater) {
++      attachFinalizer = (handle) => handle['deleteLater']();
++      return attachFinalizer(handle);
++    } else if (!globalThis.FinalizationRegistry) {
+       attachFinalizer = (handle) => handle;
+       return handle;
+     }
+
+From 93021c1f0d939662c672f3bbd11add408ea084ea Mon Sep 17 00:00:00 2001
+From: Kleis Auke Wolthuizen <github@kleisauke.nl>
+Date: Fri, 31 Jul 2020 13:01:10 +0200
+Subject: [PATCH 2/3] Convert arithmetic vectors into JS arrays and vice versa
+
+---
+ src/lib/libembind.js             | 90 ++++++++++++++++++++++++++++++--
+ src/lib/libsigs.js               |  1 +
+ system/include/emscripten/bind.h | 21 +++++++-
+ system/include/emscripten/wire.h | 38 ++++++++++++--
+ 4 files changed, 140 insertions(+), 10 deletions(-)
+
+diff --git a/src/lib/libembind.js b/src/lib/libembind.js
+index 507b5aee83e34..f955d7fefd312 100644
+--- a/src/lib/libembind.js
++++ b/src/lib/libembind.js
+@@ -277,6 +277,34 @@ var LibraryEmbind = {
+     return sharedRegisterType(typeID, registeredInstance, options);
+   },
+ 
++  $getFloatHeap: (name, width) => {
++    switch (width) {
++      case 4:
++        return HEAPF32;
++      case 8:
++        return HEAPF64;
++      default:
++        throw new TypeError(`invalid float width (${width}): ${name}`);
++    }
++  },
++
++  $getIntegerHeap: (name, width, signed) => {
++    switch (width) {
++      case 1:
++        return signed ? HEAP8 : HEAPU8;
++      case 2:
++        return signed ? HEAP16 : HEAPU16;
++      case 4:
++        return signed ? HEAP32 : HEAPU32;
++#if WASM_BIGINT
++      case 8:
++        return signed ? HEAP64 : HEAPU64;
++#endif
++      default:
++        throw new TypeError(`invalid integer width (${width}): ${name}`);
++    }
++  },
++
+   _embind_register_void: (typeID, name) => {
+     name = AsciiToString(name);
+     registerType(typeID, {
+@@ -470,7 +498,7 @@ var LibraryEmbind = {
+ 
+   $readPointer__docs: '/** @suppress {globalThis} */',
+   $readPointer: function(pointer) {
+-    return this.fromWireType({{{ makeGetValue('pointer', '0', '*') }}});
++    return this.fromWireType({{{ makeGetValue('pointer', 0, '*') }}});
+   },
+ 
+   $installIndexedIterator: (proto, sizeMethodName, getMethodName) => {
+@@ -521,7 +549,7 @@ var LibraryEmbind = {
+       // For some method names we use string keys here since they are part of
+       // the public/external API and/or used by the runtime-generated code.
+       fromWireType(value) {
+-        var length = {{{ makeGetValue('value', '0', '*') }}};
++        var length = {{{ makeGetValue('value', 0, '*') }}};
+         var payload = value + {{{ POINTER_SIZE }}};
+ 
+         var str;
+@@ -559,7 +587,7 @@ var LibraryEmbind = {
+         // assumes POINTER_SIZE alignment
+         var base = _malloc({{{ POINTER_SIZE }}} + length + 1);
+         var ptr = base + {{{ POINTER_SIZE }}};
+-        {{{ makeSetValue('base', '0', 'length', SIZE_TYPE) }}};
++        {{{ makeSetValue('base', 0, 'length', SIZE_TYPE) }}};
+         if (valueIsOfTypeString) {
+           if (stdStringIsUTF8) {
+             stringToUTF8(value, ptr, length + 1);
+@@ -583,6 +611,7 @@ var LibraryEmbind = {
+     });
+   },
+ 
++  _embind_register_std_wstring__deps: ['malloc', 'free'],
+   _embind_register_std_wstring: (typeID, charSize, name) => {
+     name = AsciiToString(name);
+     var decodeString, encodeString, lengthBytesUTF;
+@@ -617,7 +646,7 @@ var LibraryEmbind = {
+         // assumes POINTER_SIZE alignment
+         var length = lengthBytesUTF(value);
+         var ptr = _malloc({{{ POINTER_SIZE }}} + length + charSize);
+-        {{{ makeSetValue('ptr', '0', 'length / charSize', SIZE_TYPE) }}};
++        {{{ makeSetValue('ptr', 0, 'length / charSize', SIZE_TYPE) }}};
+ 
+         encodeString(value, ptr + {{{ POINTER_SIZE }}}, length + charSize);
+ 
+@@ -641,6 +670,59 @@ var LibraryEmbind = {
+     registerType(optionalTypeID, EmValOptionalType);
+   },
+ 
++  _embind_register_arithmetic_vector__deps: ['malloc', 'free'],
++  _embind_register_arithmetic_vector: (typeID, name, elementSize, isfloat, signed) => {
++    name = AsciiToString(name);
++    var HEAP = isfloat ?
++      getFloatHeap(name, elementSize) :
++      getIntegerHeap(name, elementSize, signed);
++    var shift = Math.log2(elementSize);
++
++    registerType(typeID, {
++      name: name,
++      fromWireType: (value) => {
++        var length = {{{ makeGetValue('value', 0, '*') }}};
++
++        var ptr = (value + Math.max({{{ POINTER_SIZE }}}, elementSize)) >> shift;
++        var a = Array.from(HEAP.subarray(ptr, ptr + length));
++
++        _free(value);
++
++        return a;
++      },
++      toWireType: (destructors, value) => {
++        // We allow singular values as well
++        if (typeof value == 'number') {
++          value = [value];
++        }
++
++        if (!Array.isArray(value)) {
++          throwBindingError(`Cannot pass non-array to C++ vector type ${name}`);
++        }
++
++        // flatten 2D arrays
++        value = Array.prototype.concat.apply([], value);
++
++        var length = value.length;
++
++        var offset = Math.max({{{ POINTER_SIZE }}}, elementSize);
++        var base = _malloc(offset + length * elementSize);
++        var ptr = (base + offset) >> shift;
++        {{{ makeSetValue('base', 0, 'length', SIZE_TYPE) }}};
++        HEAP.set(value, ptr);
++
++        if (destructors !== null) {
++          destructors.push(_free, base);
++        }
++        return base;
++      },
++      readValueFromPointer: readPointer,
++      destructorFunction(ptr) {
++        _free(ptr);
++      }
++    });
++  },
++
+   _embind_register_memory_view: (typeID, dataTypeIndex, name) => {
+     var typeMapping = [
+       Int8Array,
+diff --git a/src/lib/libsigs.js b/src/lib/libsigs.js
+index cb70908f30512..9a0d1d03d912d 100644
+--- a/src/lib/libsigs.js
++++ b/src/lib/libsigs.js
+@@ -298,6 +298,7 @@ sigs = {
+   _embind_create_inheriting_constructor__sig: 'pppp',
+   _embind_finalize_value_array__sig: 'vp',
+   _embind_finalize_value_object__sig: 'vp',
++  _embind_register_arithmetic_vector__sig: 'vpppii',
+   _embind_register_bigint__sig: 'vpppjj',
+   _embind_register_bool__sig: 'vppii',
+   _embind_register_class__sig: 'vppppppppppppp',
+diff --git a/system/include/emscripten/bind.h b/system/include/emscripten/bind.h
+index 890a942a3e6d8..f85198d69cca4 100644
+--- a/system/include/emscripten/bind.h
++++ b/system/include/emscripten/bind.h
+@@ -88,6 +88,13 @@ void _embind_register_std_wstring(
+     size_t charSize,
+     const char* name);
+ 
++void _embind_register_arithmetic_vector(
++    TYPEID vectorType,
++    const char *name,
++    size_t elementSize,
++    bool isFloat,
++    bool isSigned);
++
+ void _embind_register_emval(
+     TYPEID emvalType);
+ 
+@@ -1931,7 +1938,8 @@ struct VectorAccess {
+ } // end namespace internal
+ 
+ template<typename T, class Allocator=std::allocator<T>>
+-class_<std::vector<T, Allocator>> register_vector(const char* name) {
++typename std::enable_if<!std::is_arithmetic<T>::value, class_<std::vector<T, Allocator>>>::type
++register_vector(const char* name) {
+     typedef std::vector<T, Allocator> VecType;
+     register_optional<T>();
+     using VectorElementType =
+@@ -1947,6 +1955,17 @@ class_<std::vector<T, Allocator>> register_vector(const char* name) {
+         .template iterable<VectorElementType>("size", "get");
+ }
+ 
++template<typename T>
++typename std::enable_if<std::is_arithmetic<T>::value, void>::type
++register_vector(const char* name) {
++    internal::_embind_register_arithmetic_vector(
++        internal::TypeID<std::vector<T>>::get(),
++        name,
++        sizeof(T),
++        std::is_floating_point<T>::value,
++        std::is_signed<T>::value);
++}
++
+ ////////////////////////////////////////////////////////////////////////////////
+ // MAPS
+ ////////////////////////////////////////////////////////////////////////////////
+diff --git a/system/include/emscripten/wire.h b/system/include/emscripten/wire.h
+index 290c7e8003112..c25101d87c4a9 100644
+--- a/system/include/emscripten/wire.h
++++ b/system/include/emscripten/wire.h
+@@ -23,6 +23,7 @@
+ #include <cstdlib>
+ #include <memory>
+ #include <string>
++#include <vector>
+ 
+ #define EMSCRIPTEN_ALWAYS_INLINE __attribute__((always_inline))
+ #define EMBIND_VISIBILITY_DEFAULT __attribute__((visibility("default")))
+@@ -327,17 +328,21 @@ struct BindingType<bool> {
+ };
+ 
+ template<typename T>
+-struct BindingType<std::basic_string<T>> {
++    struct BindingType<std::basic_string<T>,
++    typename std::enable_if<std::is_trivially_copyable<T>::value>::type> {
+     using String = std::basic_string<T>;
+-    static_assert(std::is_trivially_copyable<T>::value, "basic_string elements are memcpy'd");
+-    typedef struct {
++    struct StringStruct {
+         size_t length;
+         T data[1]; // trailing data
+-    }* WireType;
++    };
++    static_assert(offsetof(StringStruct, data) == sizeof(size_t),
++        "Unexpected padding");
++    using WireType = StringStruct *;
++
+     static WireType toWireType(const String& v, rvp::default_tag) {
+         WireType wt = (WireType)malloc(sizeof(size_t) + v.length() * sizeof(T));
+         wt->length = v.length();
+-        memcpy(wt->data, v.data(), v.length() * sizeof(T));
++        std::copy(v.begin(), v.end(), wt->data);
+         return wt;
+     }
+     static String fromWireType(WireType v) {
+@@ -349,6 +354,29 @@ struct BindingType<std::basic_string<T>> {
+     }
+ };
+ 
++template<typename T>
++struct BindingType<std::vector<T>,
++  typename std::enable_if<std::is_arithmetic<T>::value>::type> {
++    using Vector = std::vector<T>;
++    struct VectorStruct {
++        size_t length;
++        T data[1]; // trailing data
++    };
++    static_assert(offsetof(VectorStruct, data) == (sizeof(size_t) > sizeof(T) ? sizeof(size_t) : sizeof(T)),
++        "Unexpected padding");
++    using WireType = VectorStruct *;
++
++    static WireType toWireType(const Vector& v, rvp::default_tag) {
++        WireType wt = (WireType)malloc(offsetof(VectorStruct, data) + v.size() * sizeof(T));
++        wt->length = v.size();
++        std::copy(v.begin(), v.end(), wt->data);
++        return wt;
++    }
++    static Vector fromWireType(WireType v) {
++        return Vector(v->data, v->data + v->length);
++    }
++};
++
+ template<typename T>
+ struct BindingType<const T> : public BindingType<T> {
+ };
+
+From 358c8a65362149953488886fd400d296ef949f71 Mon Sep 17 00:00:00 2001
+From: Kleis Auke Wolthuizen <github@kleisauke.nl>
+Date: Sun, 28 Aug 2022 11:36:28 +0200
+Subject: [PATCH 3/3] Add `_emscripten_get_dynamic_libraries_js` helper
+
+Handy for determining which dynamic libraries are loaded in native code.
+---
+ src/lib/libdylink.js                  | 13 +++++++++++++
+ src/lib/libsigs.js                    |  1 +
+ system/lib/libc/emscripten_internal.h |  2 ++
+ 3 files changed, 16 insertions(+)
+
+diff --git a/src/lib/libdylink.js b/src/lib/libdylink.js
+index 5d6bec3bbdae7..6be492a9f1faf 100644
+--- a/src/lib/libdylink.js
++++ b/src/lib/libdylink.js
+@@ -1220,6 +1220,19 @@ var LibraryDylink = {
+ #endif
+   },
+ 
++  _emscripten_get_dynamic_libraries_js__deps: ['malloc'],
++  _emscripten_get_dynamic_libraries_js: () => {
++    var size = (dynamicLibraries.length + 1) * {{{ POINTER_SIZE }}};
++    var libs = _malloc(size);
++    var libs_ptr = libs;
++    dynamicLibraries.forEach((lib) => {
++      {{{ makeSetValue('libs_ptr', 0, 'stringToNewUTF8(lib)', '*') }}};
++      libs_ptr += {{{ POINTER_SIZE }}};
++    });
++    {{{ makeSetValue('libs_ptr', 0, 0, '*') }}};
++    return libs;
++  },
++
+   // void* dlopen(const char* filename, int flags);
+   $dlopenInternal: (handle, jsflags) => {
+     // void *dlopen(const char *file, int mode);
+diff --git a/src/lib/libsigs.js b/src/lib/libsigs.js
+index 9a0d1d03d912d..7f923696e31e5 100644
+--- a/src/lib/libsigs.js
++++ b/src/lib/libsigs.js
+@@ -335,6 +335,7 @@ sigs = {
+   _emscripten_fetch_get_response_headers__sig: 'pipp',
+   _emscripten_fetch_get_response_headers_length__sig: 'pi',
+   _emscripten_fs_load_embedded_files__sig: 'vp',
++  _emscripten_get_dynamic_libraries_js__sig: 'p',
+   _emscripten_get_last_devicemotion_event__sig: 'p',
+   _emscripten_get_last_deviceorientation_event__sig: 'p',
+   _emscripten_get_last_mouse_event__sig: 'p',
+diff --git a/system/lib/libc/emscripten_internal.h b/system/lib/libc/emscripten_internal.h
+index 2f408d6c621fe..33dc18de61b0d 100644
+--- a/system/lib/libc/emscripten_internal.h
++++ b/system/lib/libc/emscripten_internal.h
+@@ -83,6 +83,8 @@ int _munmap_js(
+ int _msync_js(
+   void* addr, size_t length, int prot, int flags, int fd, off_t offset);
+ 
++char** _emscripten_get_dynamic_libraries_js(void);
++
+ struct dso;
+ 
+ typedef void (*dlopen_callback_func)(struct dso*, void* user_data);
